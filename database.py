@@ -10,10 +10,13 @@ Schema:
         UNIQUE(festival_id, user_id) -> enforces one ballot per user per festival
 """
 
+import os
 import sqlite3
 from contextlib import contextmanager
 
-DB_PATH = "votes.db"
+# On a host with a persistent disk (e.g. Render), set DB_PATH to a file on that
+# disk, like /var/data/votes.db. Locally it falls back to ./votes.db.
+DB_PATH = os.getenv("DB_PATH", "votes.db")
 
 
 def init_db():
@@ -52,6 +55,14 @@ def init_db():
             CREATE TABLE IF NOT EXISTS settings (
                 guild_id INTEGER PRIMARY KEY,
                 admin_role_id INTEGER
+            );
+
+            CREATE TABLE IF NOT EXISTS upload_sessions (
+                thread_id INTEGER PRIMARY KEY,
+                guild_id INTEGER NOT NULL,
+                festival_id INTEGER NOT NULL,
+                admin_id INTEGER NOT NULL,
+                target_channel_id INTEGER NOT NULL
             );
             """
         )
@@ -334,3 +345,37 @@ def set_admin_role(guild_id: int, role_id: int | None):
                ON CONFLICT(guild_id) DO UPDATE SET admin_role_id = excluded.admin_role_id""",
             (guild_id, role_id),
         )
+
+
+# ---------------------------------------------------------------------------
+# Upload sessions (the private "upload chat" threads used by /uploaddesigns)
+# ---------------------------------------------------------------------------
+
+def create_upload_session(
+    thread_id: int, guild_id: int, festival_id: int, admin_id: int, target_channel_id: int
+):
+    with get_conn() as conn:
+        conn.execute(
+            """INSERT OR REPLACE INTO upload_sessions
+               (thread_id, guild_id, festival_id, admin_id, target_channel_id)
+               VALUES (?, ?, ?, ?, ?)""",
+            (thread_id, guild_id, festival_id, admin_id, target_channel_id),
+        )
+
+
+def get_upload_session(thread_id: int):
+    with get_conn() as conn:
+        row = conn.execute(
+            "SELECT * FROM upload_sessions WHERE thread_id = ?", (thread_id,)
+        ).fetchone()
+        return dict(row) if row else None
+
+
+def delete_upload_session(thread_id: int):
+    with get_conn() as conn:
+        conn.execute("DELETE FROM upload_sessions WHERE thread_id = ?", (thread_id,))
+
+
+def delete_upload_sessions_for_festival(festival_id: int):
+    with get_conn() as conn:
+        conn.execute("DELETE FROM upload_sessions WHERE festival_id = ?", (festival_id,))

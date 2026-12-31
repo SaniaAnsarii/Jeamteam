@@ -12,6 +12,11 @@ load_dotenv()
 TOKEN = os.getenv("DISCORD_TOKEN")
 
 intents = discord.Intents.default()
+# Needed so the bot can read images dropped into the /uploaddesigns chat.
+# This is a *privileged* intent: switch it on in the Developer Portal
+# (Bot -> Privileged Gateway Intents -> Message Content Intent) or the bot
+# will refuse to start.
+intents.message_content = True
 
 bot = commands.Bot(command_prefix="!", intents=intents)
 
@@ -25,6 +30,7 @@ async def setup_hook():
     bot.add_view(FestivalPostView())
 
     await bot.load_extension("commands.festival")
+    await bot.load_extension("commands.uploads")
 
 
 async def sync_guild(guild: discord.Guild):

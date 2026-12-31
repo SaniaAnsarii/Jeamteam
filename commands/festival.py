@@ -7,13 +7,14 @@ Slash commands for the design festival voting system:
     /adddesign    (admin role)   - post a design image anonymously (public post shows only
                                    its number) and add it to the vote
     /adddesigns   (admin role)   - add several image-less designs at once, one per line
+    /uploaddesigns (admin role)  - (commands/uploads.py) private chat for bulk image upload
     /designs      (admin role)   - private list of which number belongs to whom
     /editdesign   (admin role)   - edit a design's name/submitter
     /deletedesign (admin role)   - remove a design before voting opens
-    /startvote    (admin role)   - post the public voting message and open voting
+    /startvote    (admin role)   - post the @everyone announcement + voting list and open voting
     /results      (admin role)   - compute and display results
     /ballots      (admin role)   - see exactly who voted for what (breaks anonymity)
-    /endvote      (admin role)   - close voting
+    /endvote      (admin role)   - close voting and announce the winners
 
 Permission model:
     - Real Discord "Manage Server" permission always works, for bootstrapping
@@ -27,12 +28,14 @@ Permission model:
 import io
 import os
 import re
+from typing import Optional
 
 import discord
 from discord import app_commands
 from discord.ext import commands
 
 import database as db
+from messages import end_announcement, podium, start_announcement
 from views.voting_view import FestivalPostView
 
 
@@ -508,9 +511,16 @@ class FestivalCog(commands.Cog):
             )
 
     # -- /startvote -----------------------------------------------------------
-    @app_commands.command(name="startvote", description="Post the festival and open voting (admin)")
+    @app_commands.command(name="startvote", description="Announce the festival and open voting (admin)")
+    @app_commands.describe(
+        days="How many days voting stays open — fills in the 'ends in N DAYS' line (optional)"
+    )
     @is_admin()
-    async def startvote(self, interaction: discord.Interaction):
+    async def startvote(
+        self,
+        interaction: discord.Interaction,
+        days: Optional[app_commands.Range[int, 1, 90]] = None,
+    ):
         festival = db.get_active_festival(interaction.guild_id)
         if not festival or festival["status"] != "setup":
             await interaction.response.send_message(
@@ -523,6 +533,18 @@ class FestivalCog(commands.Cog):
         if len(designs) < 3:
             await interaction.response.send_message(
                 "⚠️ Add at least 3 designs with `/adddesign` before starting voting.",
+                ephemeral=True,
+            )
+            return
+
+        # A submitter is mandatory — it's what stops people voting for themselves.
+        missing = [d["number"] for d in designs if not d["submitter_id"]]
+        if missing:
+            await interaction.response.send_message(
+                "⚠️ These designs still have no submitter: "
+                + ", ".join(f"Design {n}" for n in missing)
+                + ". Set each with `/editdesign design_number:N submitter:@user`, "
+                "then run `/startvote` again.",
                 ephemeral=True,
             )
             return
@@ -547,15 +569,41 @@ class FestivalCog(commands.Cog):
                 "🥉 Third Choice — **1 point**\n\n"
                 "Your votes are anonymous, and you get **one ballot**.\n"
                 "You can't vote for your own design.\n\n"
-                "**Designs**\n" + "\n".join(lines)
+                "**Designs** (tap a number to jump to its image)\n" + "\n".join(lines)
             ),
             color=discord.Color.gold(),
         )
 
         db.set_festival_status(festival["id"], "voting")
-        await interaction.response.send_message(embed=embed, view=FestivalPostView())
-        message = await interaction.original_response()
+        db.delete_upload_sessions_for_festival(festival["id"])  # designs are locked now
+
+        # Defer so we have time to post the announcement before the voting list.
+        await interaction.response.defer()
+
+        notes = []
+        channel = interaction.channel
+        try:
+            if not channel.permissions_for(interaction.guild.me).mention_everyone:
+                notes.append(
+                    "⚠️ I don't have the **Mention Everyone** permission here, so the "
+                    "@everyone in the announcement didn't ping anyone."
+                )
+            await channel.send(
+                start_announcement(days),
+                allowed_mentions=discord.AllowedMentions(
+                    everyone=True, users=False, roles=False
+                ),
+            )
+        except discord.HTTPException:
+            notes.append("⚠️ I couldn't post the announcement message in this channel.")
+
+        message = await interaction.followup.send(
+            embed=embed, view=FestivalPostView(), wait=True
+        )
         db.set_festival_message(festival["id"], message.id)
+
+        if notes:
+            await interaction.followup.send("\n".join(notes), ephemeral=True)
 
     # -- /results ---------------------------------------------------------------
     @app_commands.command(name="results", description="Show current Design Festival results (admin)")
@@ -611,9 +659,40 @@ class FestivalCog(commands.Cog):
             )
             return
 
+        was_voting = festival["status"] == "voting"
         db.set_festival_status(festival["id"], "ended")
-        await interaction.response.send_message(
-            f"🔒 Voting closed for festival #{festival['id']}. Run `/results` any time to see the tally.",
+        db.delete_upload_sessions_for_festival(festival["id"])
+
+        if not was_voting:
+            await interaction.response.send_message(
+                f"🔒 Festival #{festival['id']} was closed before voting ever opened, "
+                f"so nothing was announced.",
+                ephemeral=True,
+            )
+            return
+
+        await interaction.response.defer(ephemeral=True)
+
+        winners = podium(db.get_results(festival["id"]))
+        announced = True
+        try:
+            await interaction.channel.send(
+                end_announcement(winners),
+                allowed_mentions=discord.AllowedMentions(
+                    everyone=False, users=True, roles=False
+                ),
+            )
+        except discord.HTTPException:
+            announced = False
+
+        await interaction.followup.send(
+            f"🔒 Voting closed for festival #{festival['id']}. "
+            + (
+                "The winners were announced in this channel. "
+                if announced
+                else "⚠️ I couldn't post the winners announcement here. "
+            )
+            + "Run `/results` whenever you want to post the full leaderboard.",
             ephemeral=True,
         )
 
