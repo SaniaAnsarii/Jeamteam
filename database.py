@@ -18,6 +18,11 @@ from contextlib import contextmanager
 # disk, like /var/data/votes.db. Locally it falls back to ./votes.db.
 DB_PATH = os.getenv("DB_PATH", "votes.db")
 
+# Create the folder for the database if it doesn't exist yet (e.g. /var/data)
+_db_dir = os.path.dirname(DB_PATH)
+if _db_dir:
+    os.makedirs(_db_dir, exist_ok=True)
+
 
 def init_db():
     with get_conn() as conn:
